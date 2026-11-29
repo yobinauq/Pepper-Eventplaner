@@ -58,6 +58,12 @@ class MainActivity : RobotActivity(), RobotLifecycleCallbacks {
         //   1 = Zustandsraum + Gedaechtnis   2 = nur Zustandsraum
         //   3 = nur Gedaechtnis              4 = nur Prompt
         private val BEDINGUNGEN = linkedMapOf("A" to 1, "B" to 2, "C" to 3, "D" to 4)
+
+        // Planungsstand / Zustandsraum / erkannte Person auf dem Tablet anzeigen?
+        // In der Studie AUS: die Teilnehmenden sollen nur Peppers Antwort und ihre eigene
+        // Aussage sehen. Der Stand steht weiterhin in der Backend-Konsole und im Log.
+        // Zum Debuggen auf true setzen.
+        private const val ZEIGE_PLANUNG_AUF_TABLET = false
     }
 
     // ---- Studie: von der Versuchsleitung am Tablet gewaehlt ----
@@ -104,6 +110,8 @@ class MainActivity : RobotActivity(), RobotLifecycleCallbacks {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        findViewById<TextView>(R.id.txtMemory)?.visibility =
+            if (ZEIGE_PLANUNG_AUF_TABLET) View.VISIBLE else View.GONE
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
 
         QiSDK.register(this, this)
@@ -263,6 +271,7 @@ class MainActivity : RobotActivity(), RobotLifecycleCallbacks {
     }
 
     private fun showMemory(json: JSONObject) {
+        if (!ZEIGE_PLANUNG_AUF_TABLET) return
         val themenArr = json.optJSONArray("erinnerte_themen")
         val themen = (0 until (themenArr?.length() ?: 0)).map { themenArr!!.getString(it) }
         val planung = "Planung: " + if (themen.isEmpty()) "–" else themen.joinToString(", ")
