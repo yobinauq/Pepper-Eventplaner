@@ -83,6 +83,8 @@ def main():
 
         print(f"{GRUEN}Pepper:{ENDE} {r['text']}")
         d = r.get("debug", {})
+        if d.get("vergessen"):
+            print(f"{ROT}  (lange Pause -> Modus {modus} hat alles vergessen){ENDE}")
         if d.get("extrahiert"):
             print(f"{GRAU}  erkannt:   {d['extrahiert']}{ENDE}")
         for aktion, grund in d.get("abgelehnt", []):

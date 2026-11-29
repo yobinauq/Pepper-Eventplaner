@@ -58,6 +58,12 @@ VERLAUF_MAX_EINTRAEGE = 50
 # -> (nur mit Gedaechtnis) Wiederbegruessung "Seit dem letzten Mal ..."
 NEUE_INTERAKTION_NACH_MINUTEN = 5
 
+# Modi OHNE Gedaechtnis (2 und 4): kein dauerhafter Speicher. Sagt die Person so lange nichts,
+# vergisst Pepper alles (Modus 2: Planung + Chatverlauf, Modus 4: Chatverlauf) und das Gespraech
+# faengt neu an - Gegenstueck zu ACT-Up in Modus 1 und 3.
+VERGESSEN_OHNE_GEDAECHTNIS_MINUTEN = 3
+VERGESSEN_OHNE_GEDAECHTNIS_MODI = [2, 4]
+
 FEHLER_ANTWORT = (
     "Entschuldigung, ich kann gerade nicht richtig nachdenken. "
     "Versuch es bitte gleich noch einmal."
@@ -66,13 +72,13 @@ FEHLER_ANTWORT = (
 # Grundprompt: in ALLEN Modi gleich
 PROMPT_GRUND = """
 Du bist Pepper, ein humanoider Roboter und Assistent für Eventplanung (Partys, Hochzeiten, Feiern).
-Du hilfst der Person, ihr Event Schritt für Schritt zu planen.
+Du hilfst der Person, ihr Event zu planen.
 
 Planung:
 - Locations und Catering gibt es NUR aus dem KATALOG. Erfinde keine anderen.
 - Die Gäste kommen aus den Kontakten der Person (Beispieldaten). Nenne Gästenamen nur, wenn sie
   unten als Beispiele stehen - höchstens zwei, lies nie eine ganze Liste vor.
-- Frage immer nur EINE Sache pro Antwort.
+- Wenn du etwas fragst, dann nur EINE Sache pro Antwort.
 - Lies keine Listen vor (nicht den ganzen Katalog) - nenne höchstens zwei Optionen.
 
 Sprechen:
@@ -84,6 +90,7 @@ Sprechen:
 # Baustein Zustandsraum (Modus 1 + 2)
 PROMPT_ZUSTANDSRAUM = """
 Planungsstand (vom System berechnet):
+- Du führst die Person Schritt für Schritt durch die Planung.
 - Unter ZUSTAND und STATUS DER AKTIONEN steht der aktuelle Planungsstand. Nur diese Fakten sind
   sicher. Der Status wird vom System berechnet - übernimm ihn, rechne ihn nicht selbst neu.
 - Schlage im KATALOG nur Einträge vor, die nicht "zu klein" oder "belegt" markiert sind.
@@ -116,15 +123,28 @@ Gedächtnis (du erkennst die Person wieder):
 PROMPT_NUR_FAKTEN = """
 Planung ohne Systemprüfung:
 - Unter GEMERKTE PLANUNGSDATEN steht, was du dir zur Planung gemerkt hast. Es gibt keine
-  automatische Prüfung - überlege selbst, was als Nächstes sinnvoll ist.
+  automatische Prüfung.
 - Steht etwas unter GERADE GEÄNDERT, hat die Person das eben gesagt: bestätige es direkt.
 """.strip()
 
 # Baustein: weder Zustandsraum noch Gedaechtnis (Modus 4)
 PROMPT_NUR_VERLAUF = """
 Planung nur aus dem Gespräch:
-- Du hast kein zusätzliches Gedächtnis. Orientiere dich am bisherigen Gesprächsverlauf und
-  überlege selbst, was als Nächstes sinnvoll ist.
+- Du hast kein zusätzliches Gedächtnis. Orientiere dich nur am bisherigen Gesprächsverlauf.
+""".strip()
+
+# Baustein: OHNE Zustandsraum (Modus 3 + 4) - Pepper reagiert nur, fuehrt nicht durch die Planung.
+# Sonst schlaegt GPT aus eigenem Vorwissen naechste Schritte vor (Gaeste, Catering ...) und
+# ahmt damit den Zustandsraum nach.
+PROMPT_OHNE_ZUSTANDSRAUM = """
+Gesprächsführung (kein Planungssystem):
+- Reagiere nur auf das, was die Person gerade sagt oder fragt: bestätige es, beantworte die
+  Frage oder führe den Auftrag aus.
+- Schlage KEINE nächsten Planungsschritte vor und frage nicht von dir aus nach anderen
+  Planungspunkten. NICHT: "Sollen wir uns jetzt um die Gäste oder das Catering kümmern?"
+- Rückfragen nur, wenn die aktuelle Bitte selbst unklar ist (z.B. welche von zwei Locations).
+- Beende die Antwort ohne Vorschlag, z.B.: "Alles klar, die Halle A ist gebucht."
+  Was als Nächstes kommt, entscheidet die Person selbst.
 """.strip()
 
 
@@ -139,6 +159,8 @@ def system_prompt(modus: int) -> str:
         teile.append(PROMPT_NUR_FAKTEN)
     if not cfg["gedaechtnis"] and not cfg["zustandsraum"]:
         teile.append(PROMPT_NUR_VERLAUF)
+    if not cfg["zustandsraum"]:
+        teile.append(PROMPT_OHNE_ZUSTANDSRAUM)
     return "\n\n".join(teile)
 
 
@@ -238,7 +260,7 @@ def _datei(name: str) -> str:
 # Speicher: ACT-Up (Modus 1, 3), einfacher Sitzungsspeicher (Modus 2), keiner (Modus 4)
 speicher = {
     1: PersonenErinnerung(_datei("modus1_actup_gedaechtnis.json"), _datei("modus1_personen_register.json")),
-    2: SitzungsSpeicher(_datei("modus2_planung.json")),
+    2: SitzungsSpeicher(),   # nur im Arbeitsspeicher - keine Datei, nach Neustart weg
     3: PersonenErinnerung(_datei("modus3_actup_gedaechtnis.json"), _datei("modus3_personen_register.json")),
     4: None,
 }
@@ -365,7 +387,9 @@ def _lade_handlungsraum(modus: int) -> dict:
 
 
 # Letzter Handlungsraum pro Modus und Schluessel (person_id bzw. Sitzung)
-handlungsraum: dict[int, dict[str, dict]] = {m: _lade_handlungsraum(m) for m in MODI}
+# (nur Modi mit Gedaechtnis werden aus der Datei geladen / in die Datei geschrieben)
+handlungsraum: dict[int, dict[str, dict]] = {
+    m: _lade_handlungsraum(m) if MODI[m]["gedaechtnis"] else {} for m in MODI}
 
 
 def speichere_handlungsraum(modus: int, schluessel: str, stand: dict, status: dict | None):
@@ -375,6 +399,8 @@ def speichere_handlungsraum(modus: int, schluessel: str, stand: dict, status: di
         "stand": {k: stand.get(k) for k in z.EINZELWERTE if stand.get(k) is not None},
         "status": status,
     }
+    if not MODI[modus]["gedaechtnis"]:
+        return            # ohne Gedaechtnis: nur im Arbeitsspeicher
     tmp = _handlungsraum_datei(modus) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(handlungsraum[modus], f, ensure_ascii=False, indent=2)
@@ -587,8 +613,21 @@ def chat(modus: int, request: ChatRequest):
     if schluessel is None:
         sp = None          # Modus 4, oder kein Gesicht erkannt -> kein Speicher in dieser Nachricht
 
-    # 2.+3. Aussage auswerten und merken
     verlauf_key = f"m{modus}:{teilnehmer}"
+
+    # Ohne Gedaechtnis (Modus 2 + 4): nach langer Pause ist alles vergessen
+    vergessen = False
+    if modus in VERGESSEN_OHNE_GEDAECHTNIS_MODI and history.get(verlauf_key):
+        pause = time.time() - history[verlauf_key][-1]["ts"]
+        if pause >= VERGESSEN_OHNE_GEDAECHTNIS_MINUTEN * 60:
+            history.pop(verlauf_key, None)
+            if sp is not None and schluessel:
+                sp.vergiss(schluessel)
+                handlungsraum[modus].pop(schluessel, None)
+            vergessen = True
+            print(f"[Modus {modus}] {teilnehmer}: {_zeitspanne(pause)} Pause -> alles vergessen")
+
+    # 2.+3. Aussage auswerten und merken
     pepper_zuletzt = letzte_pepper_antwort(verlauf_key)
     wunsch, roh, gelernt, abgelehnt = {}, {}, {}, []
     stand_vorher = sp.stand(schluessel) if sp else {}
@@ -641,7 +680,7 @@ def chat(modus: int, request: ChatRequest):
         "stand_vorher": {k: stand_vorher.get(k) for k in z.EINZELWERTE if stand_vorher.get(k) is not None},
         "stand_nachher": {k: stand.get(k) for k in z.EINZELWERTE if stand.get(k) is not None},
         "status": {a: e["status"] for a, e in status.items()} if status else None,
-        "aenderungen": aenderungen, "neue_interaktion": neue_interaktion,
+        "aenderungen": aenderungen, "neue_interaktion": neue_interaktion, "vergessen": vergessen,
         "naechster_schritt": z.naechster_schritt(status) if status else None,
         "antwort": text, "antwortzeit_s": antwortzeit,
     })
@@ -656,6 +695,7 @@ def chat(modus: int, request: ChatRequest):
         # Nur im Testmodus: zeigen, was intern passiert ist (fuer werkzeuge/chat_test.py)
         ergebnis["debug"] = {"extrahiert": wunsch, "gelernt": gelernt, "abgelehnt": abgelehnt,
                              "seit_letztem_mal": aenderungen, "neue_interaktion": neue_interaktion,
+                             "vergessen": vergessen,
                              "block": block, "antwortzeit_s": antwortzeit}
     return ergebnis
 

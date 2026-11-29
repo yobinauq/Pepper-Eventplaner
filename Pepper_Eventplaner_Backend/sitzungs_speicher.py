@@ -2,7 +2,8 @@
 
 Merkt sich die Planungswerte pro Sitzung (Schlüssel = Teilnehmer-ID), aber:
   - keine Gesichtserkennung, kein Name, keine Wünsche/Themen
-  - kein Vergessen (kein ACT-Up-Decay)
+  - kein ACT-Up: nach einer Pause wird alles auf einmal vergessen (vergiss(), aus main.py)
+  - ohne datei nur im Arbeitsspeicher (so in der Studie)
 Dieselben Methoden wie PersonenErinnerung (stand, merke_aenderungen, lock),
 damit main.py beide Speicher gleich benutzen kann.
 """
@@ -46,6 +47,11 @@ class SitzungsSpeicher:
             s["zuletzt"] = time.time()
             self.speichern()
         print(f"[Sitzung] {schluessel}: {self.stand(schluessel)}")
+
+    def vergiss(self, schluessel):
+        with self.lock:
+            if self.sitzungen.pop(schluessel, None) is not None:
+                self.speichern()
 
     def speichern(self):
         if not self.datei:

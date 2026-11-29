@@ -46,6 +46,8 @@ Pepper_Eventplaner_Backend/
 
 Modus 4 springt von Schritt 1 direkt zu Schritt 6 und bekommt dort nur den Katalog.
 
+Ohne Zustandsraum (Modus 3 und 4) führt Pepper nicht durch die Planung: Pepper reagiert nur auf das, was die Person sagt, und schlägt keine nächsten Schritte vor.
+
 ## Zustandsraum (`zustand.py`)
 
 Jede Aktion ist **erledigt** (✓), **verfügbar** (○) oder **blockiert** (⊘), jeweils mit Grund. Der Status wird bei jeder Anfrage gegen die aktuellen Werte neu berechnet. Ändert sich z. B. die Personenzahl, sind Gästeliste und Catering wieder offen.
@@ -123,11 +125,12 @@ Alle Studiendaten liegen in `Pepper_Eventplaner_Backend/daten/`. Ein anderer Ord
 | --- | --- |
 | `modus1_personen_register.json`, `modus3_…` | eine Zeile pro Person: Name, zuletzt gesehen, Gesichts-Embedding |
 | `modus1_actup_gedaechtnis.json`, `modus3_…` | alle Chunks mit Lernzeit, Aktivierung, Status und ACT-Up-Parametern |
-| `modus2_planung.json` | Planungswerte pro Sitzung, ohne Vergessen |
-| `modus{1,2,3}_handlungsraum.json` | letzter Stand mit Status, für „seit dem letzten Mal“ |
+| `modus1_handlungsraum.json`, `modus3_…` | letzter Stand mit Status, für „seit dem letzten Mal“ |
 | `interaktionen_log.jsonl` | eine Zeile pro Anfrage aus allen Modi: Aussage, Extraktion, Gelerntes, Abgelehntes, Stand vorher/nachher, Antwort, Antwortzeit |
 
 Der Chatverlauf liegt nur im Arbeitsspeicher, höchstens 50 Einträge pro Teilnehmer und Modus. Nach einem Neustart des Backends ist er weg.
+
+Modus 2 speichert nichts in Dateien. Planung und Chatverlauf liegen nur im Arbeitsspeicher. Sagt die Person 3 Minuten lang nichts, vergisst Pepper beides (`VERGESSEN_OHNE_GEDAECHTNIS_MINUTEN` in `main.py`). Modus 4 löscht nach derselben Pause seinen Chatverlauf, das Gespräch beginnt neu. Das ist das Gegenstück zu ACT-Up in Modus 1 und 3, wo die Planung erhalten bleibt.
 
 ## Werkzeuge
 

@@ -529,7 +529,10 @@ def katalog_text(stand: dict, mit_hinweisen: bool = True) -> list[str]:
                  f"{info['kosten']} Euro" + (f" [{', '.join(hinweise)}]" if hinweise else ""))
     z.append("KATALOG CATERING (Preis pro Person): "
              + ", ".join(f"{n} {preis} Euro" for n, preis in CATERING.items()))
-    z.append(f"Dauer-Optionen: {', '.join(DAUER_OPTIONEN)} oder in Stunden. "
-             f"Gästeliste: Pepper kann Gäste aus den Kontakten der Person eintragen "
-             f"(so viele wie die Personenzahl).")
+    z.append(f"Dauer-Optionen: {', '.join(DAUER_OPTIONEN)} oder in Stunden.")
+    if mit_hinweisen:
+        z.append("Gästeliste: Pepper kann Gäste aus den Kontakten der Person eintragen "
+                 "(so viele wie die Personenzahl).")
+    else:
+        z.append("Gästeliste: Wenn die Person darum bittet, kann Pepper Gäste aus ihren Kontakten eintragen.")
     return z
