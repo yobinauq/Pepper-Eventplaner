@@ -31,7 +31,7 @@ Pepper_Eventplaner_Backend/
 
 - **Pepper-App:** Sie übernimmt Spracherkennung (de-DE), Sprachausgabe und das Kamerabild für die Gesichtserkennung. Optional nimmt sie über ein externes Handy-Mikrofon auf (Port 8080). Auf dem Tablet werden Teilnehmer-ID und Bedingung gewählt.
 - **Backend:** Es erkennt das Gesicht, extrahiert die Planungsdaten, prüft die Regeln, speichert und loggt.
-- **OpenAI `gpt-4.1-mini`:** Es gibt einen Aufruf für die Extraktion und einen für die Antwort. Modus 4 braucht nur den zweiten.
+- **Sprachmodell:** OpenAI `gpt-4.1-mini` oder Mistral `mistral-small-latest`, umschaltbar (siehe [Sprachmodell wählen](#sprachmodell-wählen)). Es gibt einen Aufruf für die Extraktion und einen für die Antwort. Modus 4 braucht nur den zweiten.
 
 ## Ablauf einer Anfrage
 
@@ -104,6 +104,38 @@ export OPENAI_API_KEY="sk-..."
 python -m uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
+### Sprachmodell wählen
+
+Welcher Anbieter antwortet, wird beim Start des Backends festgelegt. Der Code bleibt gleich.
+
+| | OpenAI (Standard) | Mistral (europäischer Anbieter) |
+| --- | --- | --- |
+| Schlüssel exportieren | `export OPENAI_API_KEY="sk-..."` | `export MISTRAL_API_KEY="..."` |
+| Startbefehl | `python -m uvicorn main:app --host 0.0.0.0 --port 8000` | `LLM_ANBIETER=mistral python -m uvicorn main:app --host 0.0.0.0 --port 8000` |
+| Modell | `gpt-4.1-mini` | `mistral-small-latest` |
+
+**OpenAI:** Schlüssel exportieren und normal starten. Ohne `LLM_ANBIETER` wird immer OpenAI verwendet.
+
+```bash
+export OPENAI_API_KEY="sk-..."
+python -m uvicorn main:app --host 0.0.0.0 --port 8000
+```
+
+**Mistral:** den Mistral-Schlüssel exportieren und beim Start zusätzlich `LLM_ANBIETER=mistral` setzen.
+
+```bash
+export MISTRAL_API_KEY="..."
+LLM_ANBIETER=mistral python -m uvicorn main:app --host 0.0.0.0 --port 8000
+```
+
+Hinweise:
+- Der Schlüssel muss im **selben Terminal** exportiert werden, in dem das Backend startet. Fehlt er, bricht der Start mit `… fehlt oder ist leer` ab.
+- `LLM_ANBIETER=mistral` gilt nur für diesen einen Start. Beim nächsten Start ohne den Zusatz läuft wieder OpenAI.
+- Ein anderes Modell desselben Anbieters wählst du mit `LLM_MODELL`, z. B. `LLM_ANBIETER=mistral LLM_MODELL=mistral-medium-latest python -m uvicorn …`.
+- Lässt sich kombinieren, z. B. für Tests: `LLM_ANBIETER=mistral DATEN_ORDNER=test_daten python -m uvicorn …`.
+- Beim Start zeigt die Konsole `[LLM] Anbieter …, Modell …`, und jede Log-Zeile enthält das Feld `modell`.
+- Die Prompts wurden mit `gpt-4.1-mini` abgestimmt. Nach einem Wechsel alle vier Modi mit `werkzeuge/chat_test.py` prüfen.
+
 Die IP des Rechners bekommst du unter macOS mit `ipconfig getifaddr en0`. Unter `http://<IP>:8000/health` prüfst du, ob das Backend im Netz erreichbar ist. Pepper und Rechner müssen im selben WLAN sein.
 
 ### Pepper-App (Android Studio)
@@ -170,4 +202,4 @@ Danach den Testordner löschen: `rm -rf test_daten`.
 
 ## Datenschutz
 
-Register und Log enthalten Gesichts-Embeddings (biometrische Daten), Namen und Gesprächsinhalte. `daten/`, `daten_*/` und `test_daten/` stehen deshalb in der `.gitignore` und dürfen nicht ins Repository. Der OpenAI-Schlüssel wird nur über die Umgebungsvariable `OPENAI_API_KEY` übergeben.
+Register und Log enthalten Gesichts-Embeddings (biometrische Daten), Namen und Gesprächsinhalte. `daten/`, `daten_*/` und `test_daten/` stehen deshalb in der `.gitignore` und dürfen nicht ins Repository. Gesichtsbilder und Embeddings verlassen den Rechner nie, die Gesichtserkennung läuft lokal. An den Modell-Anbieter gehen nur Text (Aussage, Planungsstand, Chatverlauf) und der Vorname, falls die Person ihn nennt. API-Schlüssel werden nur über Umgebungsvariablen übergeben (`OPENAI_API_KEY`, `MISTRAL_API_KEY`).

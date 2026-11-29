@@ -39,7 +39,18 @@ import zustand as z
 from personen_gedaechtnis import PersonenErinnerung
 from sitzungs_speicher import SitzungsSpeicher
 
-MODELL = "gpt-4.1-mini"
+# Sprachmodell-Anbieter umschalten, ohne Code zu aendern:
+#   LLM_ANBIETER=openai  (Standard)  -> braucht OPENAI_API_KEY,  Modell gpt-4.1-mini
+#   LLM_ANBIETER=mistral             -> braucht MISTRAL_API_KEY, Modell mistral-small-latest
+# Ein anderes Modell des Anbieters: LLM_MODELL=... (z.B. mistral-medium-latest)
+ANBIETER = {
+    "openai":  {"key_env": "OPENAI_API_KEY",  "base_url": None,                        "modell": "gpt-4.1-mini"},
+    "mistral": {"key_env": "MISTRAL_API_KEY", "base_url": "https://api.mistral.ai/v1", "modell": "mistral-small-latest"},
+}
+LLM_ANBIETER = os.getenv("LLM_ANBIETER", "openai").strip().lower()
+if LLM_ANBIETER not in ANBIETER:
+    raise RuntimeError(f"LLM_ANBIETER muss einer von {list(ANBIETER)} sein, nicht '{LLM_ANBIETER}'")
+MODELL = os.getenv("LLM_MODELL", ANBIETER[LLM_ANBIETER]["modell"]).strip()
 MAX_ANTWORT_ZEICHEN = 350
 
 # Die 4 Studien-Modi
@@ -241,12 +252,31 @@ AUSSAGE: "Nein, lieber Fingerfood."
 """.strip()
 
 
-api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+_cfg = ANBIETER[LLM_ANBIETER]
+api_key = (os.getenv(_cfg["key_env"]) or "").strip()
 if not api_key:
-    raise RuntimeError("OPENAI_API_KEY fehlt oder ist leer")
+    raise RuntimeError(f"{_cfg['key_env']} fehlt oder ist leer (LLM_ANBIETER={LLM_ANBIETER})")
 
-# timeout 15 s, keine Retries: Pepper sagt lieber sofort Bescheid als lange zu warten
-client = OpenAI(api_key=api_key, timeout=15.0, max_retries=0)
+# timeout 15 s, keine Retries: Pepper sagt lieber sofort Bescheid als lange zu warten.
+# Mistral ist ueber das OpenAI-Paket erreichbar (gleiche Chat-Schnittstelle, andere Adresse).
+client = OpenAI(api_key=api_key, base_url=_cfg["base_url"], timeout=15.0, max_retries=0)
+print(f"[LLM] Anbieter {LLM_ANBIETER}, Modell {MODELL}")
+
+
+def llm(nachrichten: list[dict], max_tokens: int = 200, json_modus: bool = False) -> str:
+    """Ein Aufruf ans Sprachmodell -> Antworttext. Gleiche Nachrichten fuer beide Anbieter.
+    OpenAI: Responses API (wie bisher). Mistral: Chat Completions, dort werden alle
+    System-Nachrichten zu einer zusammengefasst und an den Anfang gestellt."""
+    if LLM_ANBIETER == "openai":
+        resp = client.responses.create(model=MODELL, input=nachrichten, max_output_tokens=max_tokens)
+        return resp.output_text or ""
+    system = "\n\n".join(n["content"] for n in nachrichten if n["role"] == "system")
+    rest = [n for n in nachrichten if n["role"] != "system"]
+    extra = {"response_format": {"type": "json_object"}} if json_modus else {}
+    resp = client.chat.completions.create(
+        model=MODELL, messages=[{"role": "system", "content": system}, *rest], max_tokens=max_tokens,
+        **extra)
+    return resp.choices[0].message.content or ""
 # Alle Daten getrennt pro Modus - wer Modus 1 und danach Modus 3 macht, wird in Modus 3
 # NICHT schon wiedererkannt.
 DATEN_ORDNER = os.getenv("DATEN_ORDNER", "daten")
@@ -330,14 +360,18 @@ def fuer_sprache_kuerzen(text: str, max_zeichen: int = MAX_ANTWORT_ZEICHEN) -> s
 
 
 def parse_json_safely(raw: str) -> dict | None:
-    txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip(), flags=re.IGNORECASE)
-    m = re.search(r"\{.*\}", txt, flags=re.DOTALL)
-    if not m:
-        return None
-    try:
-        return json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return None
+    """Erstes JSON-Objekt im Text - auch wenn das Modell davor/danach noch Text schreibt
+    (z.B. Mistral: '{"datum": ...}  Erklaerung: ...')."""
+    txt = (raw or "").strip()
+    dec = json.JSONDecoder()
+    for m in re.finditer(r"\{", txt):
+        try:
+            obj, _ = dec.raw_decode(txt, m.start())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
 
 
 def verlauf_merken(cid: str, role: str, text: str):
@@ -493,12 +527,13 @@ def analysiere_aussage(aussage: str, stand: dict, pepper_zuletzt: str | None = N
                  f"STAND: {json.dumps(bekannt, ensure_ascii=False)}\n"
                  + (f"PEPPER ZULETZT: \"{pepper_zuletzt}\"\n" if pepper_zuletzt else "")
                  + f"AUSSAGE: {aussage}")
-    resp = client.responses.create(
-        model=MODELL,
-        input=[{"role": "system", "content": system}, {"role": "user", "content": nachricht}],
-        max_output_tokens=200,
-    )
-    roh = parse_json_safely(resp.output_text) or {}
+    antwort_text = llm([{"role": "system", "content": system},
+                        {"role": "user", "content": nachricht}], json_modus=True)
+    roh = parse_json_safely(antwort_text)
+    if not roh:
+        # nichts extrahiert -> Rohantwort zeigen, damit man sieht, ob das Modell wirklich {} meint
+        print(f"[Extraktion] leer, Rohantwort des Modells: {antwort_text[:400]!r}")
+        roh = {}
     d = {}
 
     for k in ("event_typ", "programm", "thema"):
@@ -658,14 +693,9 @@ def chat(modus: int, request: ChatRequest):
                  if sp and stand.get("gaesteliste") else None)
     block = kontext_block(modus, stand, status, aenderungen, neue_interaktion, abgelehnt,
                           zuletzt_gesehen, beispiele)
-    resp = client.responses.create(
-        model=MODELL,
-        input=[{"role": "system", "content": system_prompt(modus)},
-               {"role": "system", "content": block},
-               *verlauf_holen(verlauf_key)],
-        max_output_tokens=200,
-    )
-    text = fuer_sprache_kuerzen(resp.output_text)
+    text = fuer_sprache_kuerzen(llm([{"role": "system", "content": system_prompt(modus)},
+                                     {"role": "system", "content": block},
+                                     *verlauf_holen(verlauf_key)]))
     verlauf_merken(verlauf_key, "assistant", text)
     antwortzeit = round(time.time() - t_start, 2)
 
@@ -674,6 +704,7 @@ def chat(modus: int, request: ChatRequest):
         speichere_handlungsraum(modus, schluessel, stand, status)
     logge({
         "zeit": time.strftime("%Y-%m-%d %H:%M:%S"), "modus": modus, "teilnehmer_id": teilnehmer,
+        "modell": f"{LLM_ANBIETER}/{MODELL}",
         "person_id": person_id, "name": stand.get("name"), "aussage": prompt,
         "pepper_zuletzt": pepper_zuletzt, "extrahiert_roh": roh, "extrahiert": wunsch,
         "gelernt": gelernt, "abgelehnt": abgelehnt,
