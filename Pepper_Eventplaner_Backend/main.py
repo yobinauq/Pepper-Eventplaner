@@ -30,6 +30,7 @@ import time
 from datetime import date
 
 import openai
+import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from openai import OpenAI
@@ -42,10 +43,13 @@ from sitzungs_speicher import SitzungsSpeicher
 # Sprachmodell-Anbieter umschalten, ohne Code zu aendern:
 #   LLM_ANBIETER=openai  (Standard)  -> braucht OPENAI_API_KEY,  Modell gpt-4.1-mini
 #   LLM_ANBIETER=mistral             -> braucht MISTRAL_API_KEY, Modell mistral-small-latest
+#   LLM_ANBIETER=ollama              -> lokales Modell, kein Key; Adresse OLLAMA_URL
+#                                       (Standard http://localhost:11434), Modell mistral:latest
 # Ein anderes Modell des Anbieters: LLM_MODELL=... (z.B. mistral-medium-latest)
 ANBIETER = {
     "openai":  {"key_env": "OPENAI_API_KEY",  "base_url": None,                        "modell": "gpt-4.1-mini"},
     "mistral": {"key_env": "MISTRAL_API_KEY", "base_url": "https://api.mistral.ai/v1", "modell": "mistral-small-latest"},
+    "ollama":  {"key_env": None,              "base_url": None,                        "modell": "mistral:latest"},
 }
 LLM_ANBIETER = os.getenv("LLM_ANBIETER", "openai").strip().lower()
 if LLM_ANBIETER not in ANBIETER:
@@ -253,25 +257,58 @@ AUSSAGE: "Nein, lieber Fingerfood."
 
 
 _cfg = ANBIETER[LLM_ANBIETER]
-api_key = (os.getenv(_cfg["key_env"]) or "").strip()
-if not api_key:
-    raise RuntimeError(f"{_cfg['key_env']} fehlt oder ist leer (LLM_ANBIETER={LLM_ANBIETER})")
 
-# timeout 15 s, keine Retries: Pepper sagt lieber sofort Bescheid als lange zu warten.
-# Mistral ist ueber das OpenAI-Paket erreichbar (gleiche Chat-Schnittstelle, andere Adresse).
-client = OpenAI(api_key=api_key, base_url=_cfg["base_url"], timeout=15.0, max_retries=0)
-print(f"[LLM] Anbieter {LLM_ANBIETER}, Modell {MODELL}")
+# --- Ollama (lokal): eigene API /api/chat, weil nur dort Kontextlaenge + keep_alive einstellbar ---
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434").strip().rstrip("/")
+# Ollama schneidet sonst laengere Prompts STILL ab (Katalog + Block + Chatverlauf sind lang)
+OLLAMA_KONTEXT = int(os.getenv("OLLAMA_KONTEXT", "16384"))
+# Modell so lange im Speicher halten - sonst dauert die erste Antwort nach einer Pause sehr lange
+OLLAMA_KEEP_ALIVE = "2h"
+# Lokal ist langsamer als die Cloud; der erste Aufruf laedt zusaetzlich das Modell
+OLLAMA_TIMEOUT_S = 90
+
+if LLM_ANBIETER == "ollama":
+    client = None
+    try:
+        modelle = [m["name"] for m in requests.get(f"{OLLAMA_URL}/api/tags", timeout=5).json()["models"]]
+    except Exception as e:
+        raise RuntimeError(f"Ollama unter {OLLAMA_URL} nicht erreichbar ({e}). Laeuft 'ollama serve'?")
+    if MODELL not in modelle:
+        raise RuntimeError(f"Modell '{MODELL}' fehlt in Ollama. Vorhanden: {modelle}. "
+                           f"Holen mit: ollama pull {MODELL}")
+    print(f"[LLM] Anbieter ollama ({OLLAMA_URL}), Modell {MODELL}, Kontext {OLLAMA_KONTEXT}")
+else:
+    api_key = (os.getenv(_cfg["key_env"]) or "").strip()
+    if not api_key:
+        raise RuntimeError(f"{_cfg['key_env']} fehlt oder ist leer (LLM_ANBIETER={LLM_ANBIETER})")
+    # timeout 15 s, keine Retries: Pepper sagt lieber sofort Bescheid als lange zu warten.
+    # Mistral ist ueber das OpenAI-Paket erreichbar (gleiche Chat-Schnittstelle, andere Adresse).
+    client = OpenAI(api_key=api_key, base_url=_cfg["base_url"], timeout=15.0, max_retries=0)
+    print(f"[LLM] Anbieter {LLM_ANBIETER}, Modell {MODELL}")
 
 
 def llm(nachrichten: list[dict], max_tokens: int = 200, json_modus: bool = False) -> str:
-    """Ein Aufruf ans Sprachmodell -> Antworttext. Gleiche Nachrichten fuer beide Anbieter.
-    OpenAI: Responses API (wie bisher). Mistral: Chat Completions, dort werden alle
-    System-Nachrichten zu einer zusammengefasst und an den Anfang gestellt."""
+    """Ein Aufruf ans Sprachmodell -> Antworttext. Gleiche Nachrichten fuer alle Anbieter.
+    OpenAI: Responses API (wie bisher). Mistral + Ollama: alle System-Nachrichten werden zu
+    einer zusammengefasst und an den Anfang gestellt."""
     if LLM_ANBIETER == "openai":
         resp = client.responses.create(model=MODELL, input=nachrichten, max_output_tokens=max_tokens)
         return resp.output_text or ""
     system = "\n\n".join(n["content"] for n in nachrichten if n["role"] == "system")
     rest = [n for n in nachrichten if n["role"] != "system"]
+    if LLM_ANBIETER == "ollama":
+        anfrage = {
+            "model": MODELL,
+            "messages": [{"role": "system", "content": system}, *rest],
+            "stream": False,
+            "keep_alive": OLLAMA_KEEP_ALIVE,
+            "options": {"num_ctx": OLLAMA_KONTEXT, "num_predict": max_tokens},
+        }
+        if json_modus:
+            anfrage["format"] = "json"
+        r = requests.post(f"{OLLAMA_URL}/api/chat", json=anfrage, timeout=OLLAMA_TIMEOUT_S)
+        r.raise_for_status()
+        return r.json().get("message", {}).get("content") or ""
     extra = {"response_format": {"type": "json_object"}} if json_modus else {}
     resp = client.chat.completions.create(
         model=MODELL, messages=[{"role": "system", "content": system}, *rest], max_tokens=max_tokens,
@@ -338,6 +375,15 @@ async def openai_fehler(request, exc):
     }.get(type(exc), type(exc).__name__)
     print(f"[OpenAI] Fehler: {grund} -> {exc}")
     # Status 200, damit Pepper den Satz einfach vorliest
+    return JSONResponse(status_code=200, content=antwort(FEHLER_ANTWORT, mode="error"))
+
+
+@app.exception_handler(requests.RequestException)
+async def ollama_fehler(request, exc):
+    grund = ("Zeitueberschreitung" if isinstance(exc, requests.Timeout)
+             else "keine Verbindung (laeuft 'ollama serve'?)" if isinstance(exc, requests.ConnectionError)
+             else type(exc).__name__)
+    print(f"[Ollama] Fehler: {grund} -> {exc}")
     return JSONResponse(status_code=200, content=antwort(FEHLER_ANTWORT, mode="error"))
 
 
@@ -670,7 +716,7 @@ def chat(modus: int, request: ChatRequest):
         try:
             wunsch, roh, gelernt, abgelehnt = verarbeite_aussage(
                 modus, sp, schluessel, prompt, stand_vorher, pepper_zuletzt)
-        except openai.APIError:
+        except (openai.APIError, requests.RequestException):
             raise
         except Exception as e:
             print(f"[Modus {modus}] Aussage konnte nicht verarbeitet werden: {e}")
